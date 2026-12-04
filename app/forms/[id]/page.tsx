@@ -4,7 +4,7 @@ import { FormThemeFrame } from "@/components/forms/form-theme"
 import { FileText, Users } from "lucide-react"
 import { notFound } from "next/navigation"
 import { normalizeFormPartners } from "@/lib/form-partners"
-import { getPublicFormById, isPublicFormFull } from "@/lib/public-forms"
+import { getFullSelectOptions, getPublicFormById, isPublicFormFull } from "@/lib/public-forms"
 import { PublicFormClient } from "@/components/forms/public-form-client"
 import { PublicFormPartners } from "@/components/forms/public-form-partners"
 import { Badge } from "@/components/ui/badge"
@@ -43,6 +43,7 @@ export default async function PublicFormPage({ params }: PageProps) {
 
   const partners = normalizeFormPartners(form.partners)
   const isFull = isPublicFormFull(form)
+  const fullSelectOptions = form.is_active && !isFull ? await getFullSelectOptions(form) : []
   const remainingResponses = form.max_response === null ? null : Math.max(form.max_response - form.response_count, 0)
 
   if (isIllustratedFormTheme(form.schema.theme)) return <FormThemeFrame theme={form.schema.theme}>
@@ -50,7 +51,7 @@ export default async function PublicFormPage({ params }: PageProps) {
       <ThemedFormHeader theme={form.schema.theme} title={form.title} description={form.description?.trim() || "Fill in your details below to register."}>
         {partners.length > 0 && <div className="game-partners"><span>With</span>{partners.map(partner => <a key={partner.id} href={partner.url} target="_blank" rel="noreferrer">{partner.logo_url && <img src={partner.logo_url} alt="" />}<span>{partner.name}</span></a>)}</div>}
       </ThemedFormHeader>
-      <PublicFormClient form={form} />
+      <PublicFormClient form={form} initialFullSelectOptions={fullSelectOptions} />
     </>}
   </FormThemeFrame>
 
@@ -123,7 +124,7 @@ export default async function PublicFormPage({ params }: PageProps) {
               </div>
             ) : null}
 
-            {form.is_active && !isFull ? <PublicFormClient form={form} /> : null}
+            {form.is_active && !isFull ? <PublicFormClient form={form} initialFullSelectOptions={fullSelectOptions} /> : null}
           </CardContent>
         </Card>
       </main>

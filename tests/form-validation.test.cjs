@@ -19,6 +19,7 @@ function loadModule(relativePath, dependencies = {}) {
 }
 
 const textValidation = loadModule("lib/text-input-validation.ts")
+const formSchema = loadModule("lib/form-schema.ts")
 const validation = loadModule("lib/form-validation.ts", { "@/lib/text-input-validation": textValidation })
 const { validateFormField: validate } = validation
 const base = { id: "answer", key: "answer", label: "Answer", type: "text", required: true }
@@ -80,19 +81,28 @@ test("browser validates selected images before upload", () => {
   assert.ok(validate(field({ type: "image" }), undefined, { hasSelectedImage: false }))
 })
 
-function routeHarness(fields) {
+function routeHarness(fields, { rejectInsert, fullSelectOptions = [] } = {}) {
   const inserts = []
   const route = loadModule("app/api/forms/[id]/submit/route.ts", {
     "next/server": { NextResponse: { json: (body, options) => ({ body, status: options?.status ?? 200 }) } },
     zod: require("zod"),
-    "@/lib/form-schema": loadModule("lib/form-schema.ts"),
+    "@/lib/form-schema": formSchema,
     "@/lib/form-validation": validation,
     "@/lib/public-forms": {
       getPublicFormById: async () => ({ id: "form-id", is_active: true, schema: { fields } }),
       isPublicFormFull: () => false,
+      getFullSelectOptions: async () => fullSelectOptions,
     },
     "@/lib/supabase/admin": {
-      getSupabaseAdminClient: () => ({ from: () => ({ insert: async (row) => { inserts.push(row); return { error: null } } }) }),
+      getSupabaseAdminClient: () => ({
+        from: () => ({
+          insert: async (row) => {
+            const error = rejectInsert?.(row.answers) ?? null
+            if (!error) inserts.push(row)
+            return { error }
+          },
+        }),
+      }),
     },
   })
   return {
@@ -134,7 +144,34 @@ test("API enforces required conditional field when visible", async () => {
   assert.equal(harness.inserts.length, 0)
 })
 
-const { getVisibleFormFields } = loadModule("lib/form-schema.ts")
+test("a full choice returns a field conflict and another option can still be submitted", async () => {
+  const fullOption = { field_key: "choice", option: "A" }
+  const harness = routeHarness([field({ key: "choice", type: "select", options: ["A", "B"], option_limits: { A: 1 } })], {
+    rejectInsert: (answers) => answers.choice === "A"
+      ? { code: "PT409", message: "FORM_SELECT_OPTION_FULL", details: JSON.stringify(fullOption) }
+      : null,
+    fullSelectOptions: [fullOption],
+  })
+  const conflict = await harness.submit({ choice: "A" })
+  assert.equal(conflict.status, 409)
+  assert.deepEqual(conflict.body.fullOption, fullOption)
+  assert.equal(harness.inserts.length, 0)
+
+  const success = await harness.submit({ choice: "B" })
+  assert.equal(success.status, 200)
+  assert.deepEqual(success.body.fullSelectOptions, [fullOption])
+  assert.deepEqual(harness.inserts[0].answers, { choice: "B" })
+})
+
+test("a select default applies only when the choice exists and is available", () => {
+  const select = field({ key: "choice", type: "select", options: ["A", "B"], default_option: "A" })
+  assert.equal(formSchema.getSelectDefault(select, [{ field_key: "other", option: "A" }]), "A")
+  assert.equal(formSchema.getSelectDefault(select, [{ field_key: "choice", option: "A" }]), "")
+  assert.equal(formSchema.getSelectDefault({ ...select, options: ["B"] }, []), "")
+  assert.equal(formSchema.getSelectDefault({ ...select, default_option: undefined }, []), "")
+})
+
+const { getVisibleFormFields } = formSchema
 const chain = [
   field({ key: "root", type: "select", options: ["Yes", "No"] }),
   field({ key: "child", type: "select", options: ["Yes", "No"], conditional: { field_key: "root", option: "Yes" } }),

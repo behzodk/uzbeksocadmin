@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { z } from "zod"
 import { getSupabaseAdminClient } from "@/lib/supabase/admin"
 import { getSortedFormFields, getVisibleFormFields, isAnswerableFormField } from "@/lib/form-schema"
-import { getPublicFormById, isPublicFormFull } from "@/lib/public-forms"
+import { getFullSelectOptions, getPublicFormById, isPublicFormFull } from "@/lib/public-forms"
 import { validateFormField } from "@/lib/form-validation"
 import type { FormField } from "@/lib/types"
 
@@ -11,6 +11,7 @@ export const runtime = "nodejs"
 const submitFormSchema = z.object({
   answers: z.record(z.string(), z.unknown()),
 })
+const fullSelectOptionSchema = z.object({ field_key: z.string(), option: z.string() })
 
 function normalizeAnswerValue(field: FormField, value: unknown) {
   if (field.type === "multi_select") {
@@ -92,10 +93,21 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     })
 
     if (error) {
+      if (error.code === "PT409" && error.message === "FORM_SELECT_OPTION_FULL") {
+        const fullOption = fullSelectOptionSchema.parse(JSON.parse(error.details))
+        return NextResponse.json({
+          error: "An option has reached its response limit. Please review the highlighted field.",
+          fullOption,
+        }, { status: 409 })
+      }
       throw new Error(error.message || "Unable to save your response.")
     }
 
-    return NextResponse.json({ success: true })
+    const fullSelectOptions = await getFullSelectOptions(form).catch((availabilityError) => {
+      console.error("Unable to refresh option availability after submission:", availabilityError)
+      return undefined
+    })
+    return NextResponse.json({ success: true, fullSelectOptions })
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to save your response."
     return NextResponse.json({ error: message }, { status: 400 })

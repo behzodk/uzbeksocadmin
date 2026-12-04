@@ -186,6 +186,8 @@ export function FormEditor({ form, events, linkedEventIds }: FormEditorProps) {
         blocked_words_message: field.blocked_words_message || "",
         allow_non_latin: field.allow_non_latin || false,
         options: field.options || [],
+        default_option: field.default_option ?? null,
+        option_limits: field.option_limits ?? {},
         use_radio_buttons: field.use_radio_buttons || false,
         is_ranked: field.is_ranked || false,
         order: index + 1,
@@ -398,6 +400,13 @@ export function FormEditor({ form, events, linkedEventIds }: FormEditorProps) {
         if (trimmedOptions.length === 0) {
           return "Select and multi-select fields must have at least one option."
         }
+        if (field.type === "select") {
+          for (const [option, limit] of Object.entries(field.option_limits ?? {})) {
+            if (trimmedOptions.includes(option) && (!Number.isSafeInteger(limit) || limit < 0)) {
+              return `The response limit for "${option}" in "${field.label}" must be a whole number of 0 or more.`
+            }
+          }
+        }
       }
 
       if (field.type === "text" || field.type === "textarea") {
@@ -459,7 +468,12 @@ export function FormEditor({ form, events, linkedEventIds }: FormEditorProps) {
     }
 
     const cleanedFields: FormField[] = fields.map((field, index) => {
-      const options = field.type === "select" || field.type === "multi_select" ? trimOptions(field.options) : undefined
+      const options = field.type === "select"
+        ? [...new Set(trimOptions(field.options))]
+        : field.type === "multi_select" ? trimOptions(field.options) : undefined
+      const optionLimits = field.type === "select"
+        ? Object.entries(field.option_limits ?? {}).filter(([option]) => options?.includes(option))
+        : []
       const conditional =
         field.conditional && field.conditional.field_key && field.conditional.option
           ? { field_key: field.conditional.field_key.trim(), option: field.conditional.option.trim() }
@@ -473,6 +487,10 @@ export function FormEditor({ form, events, linkedEventIds }: FormEditorProps) {
         required: field.type === "content" ? false : field.required,
         is_secure: field.type === "content" ? false : Boolean(field.is_secure),
         options,
+        default_option: field.type === "select" && field.default_option && options?.includes(field.default_option)
+          ? field.default_option
+          : undefined,
+        option_limits: optionLimits.length > 0 ? Object.fromEntries(optionLimits) : undefined,
         use_radio_buttons:
           field.type === "select" || (field.type === "multi_select" && !Boolean(field.is_ranked))
             ? Boolean(field.use_radio_buttons)
@@ -835,6 +853,7 @@ export function FormEditor({ form, events, linkedEventIds }: FormEditorProps) {
                         : undefined
                       const conditionalOptions = currentConditionalParent ? trimOptions(currentConditionalParent.options) : []
                       const canBeConditional = selectAncestors.length > 0
+                      const selectOptions = field.type === "select" ? [...new Set(trimOptions(field.options))] : []
 
                       return (
                         <Card key={field.id} className="border-dashed">
@@ -912,6 +931,8 @@ export function FormEditor({ form, events, linkedEventIds }: FormEditorProps) {
                                       required: value === "content" ? false : field.required,
                                       is_secure: value === "content" ? false : field.is_secure ?? false,
                                       options: value === "select" || value === "multi_select" ? field.options || [] : [],
+                                      default_option: value === "select" ? field.default_option : undefined,
+                                      option_limits: value === "select" ? field.option_limits : undefined,
                                       use_radio_buttons:
                                         value === "select" || value === "multi_select"
                                           ? field.use_radio_buttons ?? false
@@ -1053,6 +1074,51 @@ export function FormEditor({ form, events, linkedEventIds }: FormEditorProps) {
                                   placeholder={"Option A\nOption B\nOption C"}
                                   rows={4}
                                 />
+                                {field.type === "select" && selectOptions.length > 0 && (
+                                  <div className="space-y-4 rounded-lg border p-3">
+                                    <div className="space-y-2">
+                                      <Label htmlFor={`default-option-${field.id}`}>Default option</Label>
+                                      <select
+                                        id={`default-option-${field.id}`}
+                                        value={selectOptions.includes(field.default_option ?? "") ? field.default_option : ""}
+                                        onChange={(event) => handleUpdateField(index, { default_option: event.target.value || undefined })}
+                                        className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm shadow-xs focus-visible:outline-ring"
+                                      >
+                                        <option value="">No default</option>
+                                        {selectOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+                                      </select>
+                                    </div>
+                                    <fieldset className="space-y-2">
+                                      <legend className="text-sm font-medium">Response limits</legend>
+                                      <p className="text-xs text-muted-foreground">Leave blank for unlimited responses. Enter 0 to close an option.</p>
+                                      {selectOptions.map((option, optionIndex) => {
+                                        const inputId = `option-limit-${field.id}-${optionIndex}`
+                                        const limit = field.option_limits?.[option]
+                                        return (
+                                          <div key={option} className="grid grid-cols-[minmax(0,1fr)_7rem] items-center gap-3">
+                                            <Label className="min-w-0 break-words" htmlFor={inputId}>
+                                              <span className="sr-only">Response limit for </span>{option}
+                                            </Label>
+                                            <Input
+                                              id={inputId}
+                                              type="number"
+                                              min={0}
+                                              step={1}
+                                              value={typeof limit === "number" ? limit : ""}
+                                              placeholder="Unlimited"
+                                              onChange={(event) => {
+                                                const value = event.target.value
+                                                const option_limits = { ...field.option_limits, [option]: Number(value) }
+                                                if (value === "") delete option_limits[option]
+                                                handleUpdateField(index, { option_limits })
+                                              }}
+                                            />
+                                          </div>
+                                        )
+                                      })}
+                                    </fieldset>
+                                  </div>
+                                )}
                                 <div className="flex items-center justify-between rounded-lg border p-3">
                                   <div>
                                     <Label className="text-sm font-medium">Use Radio Buttons</Label>

@@ -174,6 +174,8 @@ export interface FormField {
   allow_non_latin?: boolean
   is_secure?: boolean
   options?: string[]
+  default_option?: string
+  option_limits?: Record<string, number>
   use_radio_buttons?: boolean
   is_ranked?: boolean
   order?: number

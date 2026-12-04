@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { getSortedFormFields, getVisibleFormFields, isAnswerableFormField } from "@/lib/form-schema"
+import { getFieldOptions, getSelectDefault, getSortedFormFields, getVisibleFormFields, isAnswerableFormField, isSelectOptionFull, type FullSelectOption } from "@/lib/form-schema"
 import { validateTextInput } from "@/lib/text-input-validation"
 import { validateFormField } from "@/lib/form-validation"
 import { uploadFormImage } from "@/lib/form-image-storage"
@@ -21,21 +21,23 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client"
 import type { Form, FormField } from "@/lib/types"
 
 type FormAnswers = Record<string, unknown>
+const EMPTY_FULL_OPTIONS: FullSelectOption[] = []
 
 type ImageSelection = {
   file: File
   fileName: string
   previewUrl: string
+  uploaded?: { url: string; path: string; fileName: string }
 }
 
-function getFieldOptions(field: FormField) {
-  return (field.options || []).map((option) => option.trim()).filter(Boolean)
-}
-
-function createInitialAnswers(form: Form): FormAnswers {
+function createInitialAnswers(fields: FormField[], fullOptions: FullSelectOption[]): FormAnswers {
   const initialAnswers: FormAnswers = {}
 
-  getSortedFormFields(form).forEach((field) => {
+  fields.forEach((field) => {
+    if (field.type === "select") {
+      initialAnswers[field.key] = getSelectDefault(field, fullOptions)
+      return
+    }
     if (field.type === "multi_select") {
       initialAnswers[field.key] = field.is_ranked ? getFieldOptions(field) : []
       return
@@ -49,10 +51,15 @@ function createInitialAnswers(form: Form): FormAnswers {
   return initialAnswers
 }
 
-export function PublicFormClient({ form, preview = false }: { form: Form; preview?: boolean }) {
+export function PublicFormClient({
+  form,
+  preview = false,
+  initialFullSelectOptions = EMPTY_FULL_OPTIONS,
+}: { form: Form; preview?: boolean; initialFullSelectOptions?: FullSelectOption[] }) {
   const fields = useMemo(() => getSortedFormFields(form), [form])
-  const initialAnswers = useMemo(() => createInitialAnswers(form), [form])
+  const initialAnswers = useMemo(() => createInitialAnswers(fields, initialFullSelectOptions), [fields, initialFullSelectOptions])
   const [answers, setAnswers] = useState<FormAnswers>(initialAnswers)
+  const [fullSelectOptions, setFullSelectOptions] = useState(initialFullSelectOptions)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [imageSelections, setImageSelections] = useState<Record<string, ImageSelection>>({})
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -62,6 +69,7 @@ export function PublicFormClient({ form, preview = false }: { form: Form; previe
 
   useEffect(() => {
     setAnswers(initialAnswers)
+    setFullSelectOptions(initialFullSelectOptions)
     setErrors({})
     setImageSelections((previous) => {
       Object.values(previous).forEach((selection) => URL.revokeObjectURL(selection.previewUrl))
@@ -69,7 +77,7 @@ export function PublicFormClient({ form, preview = false }: { form: Form; previe
     })
     setSubmitError(null)
     setSubmittedAt(null)
-  }, [initialAnswers])
+  }, [initialAnswers, initialFullSelectOptions])
 
   const imageSelectionsRef = useRef(imageSelections)
   useEffect(() => { imageSelectionsRef.current = imageSelections }, [imageSelections])
@@ -163,7 +171,9 @@ export function PublicFormClient({ form, preview = false }: { form: Form; previe
         if (field.type === "image") {
           const imageSelection = imageSelections[field.key]
 
-          if (imageSelection?.file) {
+          if (imageSelection?.uploaded) {
+            payload[field.key] = imageSelection.uploaded
+          } else if (imageSelection?.file) {
             setUploadingKeys((previous) => [...previous, field.key])
 
             try {
@@ -173,11 +183,15 @@ export function PublicFormClient({ form, preview = false }: { form: Form; previe
                 folder: `forms/${form.id}/${field.key}`,
               })
 
-              payload[field.key] = {
+              const uploaded = {
                 url: upload.publicUrl,
                 path: upload.path,
                 fileName: imageSelection.fileName,
               }
+              payload[field.key] = uploaded
+              setImageSelections((previous) => previous[field.key] === imageSelection
+                ? { ...previous, [field.key]: { ...imageSelection, uploaded } }
+                : previous)
             } finally {
               setUploadingKeys((previous) => previous.filter((key) => key !== field.key))
             }
@@ -220,15 +234,33 @@ export function PublicFormClient({ form, preview = false }: { form: Form; previe
         body: JSON.stringify({ answers: payload }),
       })
 
-      const result = (await response.json().catch(() => null)) as { error?: string; errors?: Record<string, string> } | null
+      const result = (await response.json().catch(() => null)) as {
+        error?: string
+        errors?: Record<string, string>
+        fullOption?: FullSelectOption
+        fullSelectOptions?: FullSelectOption[]
+      } | null
 
       if (!response.ok) {
         if (result?.errors) setErrors(result.errors)
+        if (result?.fullOption) {
+          const choice = result.fullOption
+          setFullSelectOptions((previous) => [...previous, choice])
+          setAnswers((previous) => previous[choice.field_key] === choice.option
+            ? { ...previous, [choice.field_key]: "" }
+            : previous)
+          setErrors((previous) => ({
+            ...previous,
+            [choice.field_key]: `“${choice.option}” is full. Please choose another option.`,
+          }))
+        }
         throw new Error(result?.error || "Unable to submit the form.")
       }
 
+      const updatedFullOptions = result?.fullSelectOptions ?? fullSelectOptions
       setSubmittedAt(new Date().toISOString())
-      setAnswers(initialAnswers)
+      setFullSelectOptions(updatedFullOptions)
+      setAnswers(createInitialAnswers(fields, updatedFullOptions))
       setErrors({})
       setImageSelections((previous) => {
         Object.values(previous).forEach((selection) => URL.revokeObjectURL(selection.previewUrl))
@@ -285,7 +317,8 @@ export function PublicFormClient({ form, preview = false }: { form: Form; previe
       {visibleFields.map((field) => {
         const error = errors[field.key]
         const options = getFieldOptions(field)
-        const selectValue = typeof answers[field.key] === "string" ? (answers[field.key] as string) : undefined
+        const selectValue = typeof answers[field.key] === "string" ? (answers[field.key] as string) : ""
+        const fullOptions = fullSelectOptions.filter((choice) => choice.field_key === field.key).map((choice) => choice.option)
         const multiValue = Array.isArray(answers[field.key]) ? (answers[field.key] as string[]) : []
         const ratingValue = typeof answers[field.key] === "number" ? (answers[field.key] as number) : null
         const imageSelection = imageSelections[field.key]
@@ -362,16 +395,19 @@ export function PublicFormClient({ form, preview = false }: { form: Form; previe
             {field.type === "select" ? (
               field.use_radio_buttons ? (
                 <RadioGroup value={selectValue} onValueChange={(value) => updateAnswer(field.key, value)} aria-label={field.label} className="game-choice-grid gap-3">
-                  {options.map((option) => (
-                    <label
-                      key={option}
-                      htmlFor={`${field.key}-${option}`}
-                      className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-background px-4 py-3 transition-colors hover:border-primary/40"
-                    >
-                      <RadioGroupItem id={`${field.key}-${option}`} value={option} aria-invalid={Boolean(error)} aria-describedby={error ? `${field.key}-error` : undefined} />
-                      <span className="text-sm text-foreground">{option}</span>
-                    </label>
-                  ))}
+                  {options.map((option) => {
+                    const isFull = fullOptions.includes(option)
+                    return (
+                      <label
+                        key={option}
+                        htmlFor={`${field.key}-${option}`}
+                        className={`flex items-start gap-3 rounded-xl border border-border bg-background px-4 py-3 ${isFull ? "cursor-not-allowed" : "cursor-pointer transition-colors hover:border-primary/40"}`}
+                      >
+                        <RadioGroupItem id={`${field.key}-${option}`} value={option} disabled={isFull} aria-invalid={Boolean(error)} aria-describedby={error ? `${field.key}-error` : undefined} />
+                        <span className="text-sm text-foreground">{option}{isFull ? " (full)" : ""}</span>
+                      </label>
+                    )
+                  })}
                 </RadioGroup>
               ) : (
                 <Select value={selectValue} onValueChange={(value) => updateAnswer(field.key, value)}>
@@ -380,13 +416,22 @@ export function PublicFormClient({ form, preview = false }: { form: Form; previe
                   </SelectTrigger>
                   <SelectContent>
                     {options.map((option) => (
-                      <SelectItem key={option} value={option}>
-                        {option}
+                      <SelectItem key={option} value={option} disabled={fullOptions.includes(option)}>
+                        {option}{fullOptions.includes(option) ? " (full)" : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               )
+            ) : null}
+
+            {field.type === "select" && !field.required && selectValue ? (
+              <Button type="button" variant="ghost" size="sm" onClick={() => updateAnswer(field.key, "")}>
+                Clear selection
+              </Button>
+            ) : null}
+            {field.type === "select" && options.length > 0 && options.every((option) => fullOptions.includes(option)) ? (
+              <p className="text-sm text-muted-foreground">All options have reached their response limits.</p>
             ) : null}
 
             {field.type === "multi_select" && !field.is_ranked ? (

@@ -1,5 +1,6 @@
 import type { Form } from "@/lib/types"
 import { getSupabaseAdminClient } from "@/lib/supabase/admin"
+import type { FullSelectOption } from "@/lib/form-schema"
 
 const PUBLIC_FORM_SELECT = "id, slug, title, description, is_active, max_response, schema, partners, event_id, created_at"
 
@@ -63,4 +64,14 @@ export async function getPublicFormById(id: string): Promise<PublicFormRecord | 
 
 export function isPublicFormFull(form: Pick<PublicFormRecord, "max_response" | "response_count">) {
   return form.max_response !== null && form.response_count >= form.max_response
+}
+
+export async function getFullSelectOptions(form: Form): Promise<FullSelectOption[]> {
+  if (!form.schema.fields.some((field) => field.type === "select" && Object.keys(field.option_limits ?? {}).length > 0)) {
+    return []
+  }
+
+  const { data, error } = await getSupabaseAdminClient().rpc("get_full_form_select_options", { p_form_id: form.id })
+  if (error) throw new Error(error.message || "Unable to load option availability.")
+  return data ?? []
 }

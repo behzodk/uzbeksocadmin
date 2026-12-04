@@ -1,5 +1,25 @@
 import type { Form, FormField } from "@/lib/types"
 
+export interface FullSelectOption {
+  field_key: string
+  option: string
+}
+
+export function isSelectOptionFull(fullOptions: FullSelectOption[], fieldKey: string, option: string) {
+  return fullOptions.some((choice) => choice.field_key === fieldKey && choice.option === option)
+}
+
+export function getFieldOptions(field: FormField) {
+  return (field.options || []).map((option) => option.trim()).filter(Boolean)
+}
+
+export function getSelectDefault(field: FormField, fullOptions: FullSelectOption[]) {
+  const option = field.default_option
+  return option && getFieldOptions(field).includes(option) && !isSelectOptionFull(fullOptions, field.key, option)
+    ? option
+    : ""
+}
+
 export function getSortedFormFields(form: Pick<Form, "schema"> | { schema?: { fields?: FormField[] | null } | null }) {
   return [...(form.schema?.fields || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
 }
